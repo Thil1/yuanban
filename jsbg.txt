@@ -1,0 +1,287 @@
+1.介绍
+过去这几年里，人工智能在数学领域取得了不错的成就，如：2024年，DeepMind的AlphaProof和AlphaGeometry 2系统合作，在IMO中解答了6道题中的4道，达到了银牌水平。、2025年，谷歌DeepMind的Gemini Deep Think和OpenAI的AI系统均在同一届IMO中解答出6道题中的5道，获得35分、2026年4月，北京大学AI4Math团队利用自主构建的AI框架，成功攻克了自2014年提出以来无人突破的”Anderson猜想“等等。但是随着人工智能系统的数学能力不断增加，训练专业的解题模型和验证模型的数学证明的成本也随之增加。
+在通用的函数式编程语言中Lean，它将编写程序与进行数学证明这两种能力统一在了同一门语言中，对研究人员无疑是一个不错的选择。如2024年，DeepMind的AlphaProof系统就利用Lean在国际数学奥林匹克竞赛（IMO） 中取得了突破、2026年5月，谷歌DeepMind发布了AI数学系统AlphaProof Nexus在353个开放难题中，自主解决了9个”Erdős问题“。其中2个已悬而未决长达56年，这些案例无疑不证明了Lean的厉害，但是这些经过强化学习训练的系统，无论在各个方面成本都是普通人支付不起的。于是我基于扣子工作流和英伟达api里面含有的模型，打造了一个数学解题工作流，并且运用AxProver验证，和模型生成人类可读证明。
+
+2.项目概述
+ 项目概述（由扣子ai生成工作流节点，扣子ai并未做自主设计决策）
+名称: 数学定理自动证明与验证工作流
+功能: 输入数学问题，自动拆解为证明模块，多模型并行生成Lean 4代码，AxProver验证，生成人类可读证明
+
+ 节点清单
+| 节点名 | 文件位置 | 类型 | 功能描述 | 分支逻辑 | 配置文件 |
+|-------|---------|------|---------|---------|---------|
+| fetch_model_list | `nodes/fetch_model_list_node.py` | task | 从NVIDIA API获取可用模型列表 | - | - |
+| decompose_task | `nodes/decompose_task_node.py` | agent | 使用DeepSeek-V4 Pro拆解任务为3-6个证明模块 | - | `config/decompose_task_llm_cfg.json` |
+| validate_decomposition | `nodes/validate_decomposition_node.py` | task | 校验拆解结果的JSON格式和modules字段 | - | - |
+| parse_task_list | `nodes/parse_task_list_node.py` | task | 解析任务列表，格式化task_id和depends_on | - | - |
+| merge_model_selection | `nodes/merge_model_selection_node.py` | task | 合并模型选择（静态7模型列表） | - | - |
+| prepare_solve_items | `nodes/prepare_solve_items_node.py` | task | 为每个任务分配所有7个模型（带fallback） | - | - |
+| solve_tasks | `nodes/solve_tasks_node.py` | looparray | 并行调用3个模型解题循环 | - | - |
+| merge_lean_code | `nodes/merge_lean_code_node.py` | task | 合并所有模型的Lean代码，安全导入过滤 | - | - |
+| should_verify | `graph.py` (condition) | condition | 检查是否有实际定理定义 | 有→submit, 无→format | - |
+| submit_lean_verify | `nodes/submit_lean_verify_node.py` | task | 提交AxProver验证，失败时LLM修复（3次，指数退避） | - | - |
+| format_output | `nodes/format_output_node.py` | task | 格式化输出结果 | - | - |
+| generate_human_proof | `nodes/generate_human_proof_node.py` | agent | 使用NVIDIA API生成人类可读数学证明 | - | - |
+| generate_markdown_report | `nodes/generate_markdown_report_node.py` | task | 生成完整Markdown报告 | - | - |
+
+类型说明: task(task节点) / agent(大模型) / condition(条件分支) / looparray(列表循环)
+
+ 子图清单
+| 子图名 | 文件位置 | 功能描述 | 被调用节点 |
+|-------|---------|------|---------|
+| solve_loop_graph | `graphs/loop_graph.py` | 单任务解题循环：模型生成计划+代码，失败时切换备选模型 | solve_tasks |
+| poll_verification_graph | `graphs/loop_graph.py` | AxProver验证轮询子图 | submit_lean_verify |
+
+ 模型列表（全部通过NVIDIA NIM API）
+| 友好名 | NIM Model ID | 用途 |
+|-------|-------------|------|
+| GLM-5.1 | z-ai/glm-5.1 | 解题 |
+| DeepSeek-V4 Pro | deepseek-ai/deepseek-v4-pro | 解题、任务拆解 |
+| DeepSeek-V4 Flash | deepseek-ai/deepseek-v4-flash | 解题、代码修复 |
+| qwen/qwen3.5-397b-a17b | qwen/qwen3.5-397b-a17b | 解题、代码修复 |
+| moonshotai/kimi-k2.6 | moonshotai/kimi-k2.6 | 解题 |
+| stepfun-ai/step-3.5-flash | stepfun-ai/step-3.5-flash | 解题 |
+| openai/gpt-oss-120b | openai/gpt-oss-120b | 解题 |
+
+ 技能使用
+所有模型通过NVIDIA NIM API调用（`https://integrate.api.nvidia.com/v1/chat/completions`）
+AxProver Lean验证（`POST /build` + `GET /build/{job_id}`）
+
+3.系统架构
+开始
+
+第一步： 获取动态模型列表 (HTTP Request)
+
+第二步： 合并模型选择 
+
+第三步： 总架构师拆解任务 (DeepSeek-V4 Pro）
+
+第四步： 校验任务拆解结果 
+
+第五步： 解析任务列表 
+
+第六步： 准备解题项目 
+
+第七步： 并行解题循环 
+
+第八步： 合并Lean代码
+
+分流判断：是否需要验证？
+
+  分支 A（提交验证）：提交Lean验证 (AxProver) -> 轮询验证结果 
+
+  分支 B（跳过验证）：跳过验证
+
+汇合点：第九步： 格式化输出 
+
+第十步： 生成人类可读证明 (DeepSeek-V4 Pro)
+
+第十一步： 生成Markdown报告 
+
+结束
+
+
+4.核心节点说明
+  4.1总架构师拆解任务 (DeepSeek-V4 Pro）
+让模型把题目进行阅读和思考，思考这道题应该使用哪些思路，完成后，模型会把题目拆分成3-6个“独立证明模块”，分配给用户指定模型进行解题。由于DeepSeek-V4 Pro模型能力强劲，在高峰期英伟达api可能无法调用模型，为了有更强的鲁棒性，我们修改为若DeepSeek-V4 Pro无法调用则转换为GLM 5.1模型进行完成工作。
+  4.2校验任务拆解结果 
+往期工作流模型总是没有拆解任务，而是直接把用户输入的题目发给解题模型，导致多个解题模型解决完整题目，导致模型解题时陷入问题的死循环，此“校验任务拆解结果”节点使用脚本进行检测模型有没有拆解任务，没有拆解则返回上一节点，进行从来。
+  4.3提交Lean验证 (AxProver) -> 轮询验证结果 
+由于我本地部署不了Kimina Lean Server（一个开源的、高性能的 Lean 4 REST API 服务），只能使用AxProver进行Lean验证，但是AxProver有一个缺点使用过多后会出现速率限制，导致无法正常进行Lean验证。于是我把AxProver验证改为失败时LLM修复，并且只能修复3次，如果出现速率限制，使用指数退避（当收到 429 错误时，让程序等待一会儿（例如先等 1 秒，不行再等 2秒、4秒...）再重试）
+  4.3(跳过验证）：跳过验证
+原本是使用DeepSeek Prover V2进行验证的，但是在api中转站当中未发现此模型，所有把DeepSeek Prover V2验证节点进行了删除，改为了“跳过验证”，由于我时间紧迫没有删除“跳过验证”，但是分流判断不会让它走“跳过验证”节点。
+
+5.测试结果示例（演示视频会展示扣子的示例运行记录）
+  5.1埃尔德什-施特劳斯猜想 (Erdős–Straus Conjecture)（只解决了偶数个例），并且该解题流程运行记录已丢失，演示视频展示的为最新运行记录
+
+输入："请扮演高斯，使用‘先假设极端条件，再逐步放宽限制’的数学直觉，以及‘将实际问题转化为几何或数论模型’的方式，来解决以下问题：对于任意大于 1 的整数 n，方程 4/n = 1/x + 1/y + 1/z 是否都一定有正整数解 (x, y, z)"
+所选模型："GLM-5.1"、"DeepSeek-V4 Pro"、"DeepSeek-V4 Flash"
+
+输出：
+Lean代码：
+import Mathlib.Data.Nat.Basic
+import Mathlib.Tactic
+
+-- Task 1 (by GLM-5.1)
+theorem erdos_straus_even (n : ℕ) (hn : 1 < n) (heven : n % 2 = 0) :
+∃ x y z : ℕ, 0 < x ∧ 0 < y ∧ 0 < z ∧ 4 * x * y * z = n * (y * z + x * z + x * y) := by
+have h_dvd : 2 ∣ n := by omega
+obtain ⟨k, hk⟩ := h_dvd
+have hk_pos : 0 < k := by omega
+use k, 2 * k, 2 * k
+constructor
+· exact hk_pos
+constructor
+· omega
+constructor
+· omega
+rw [hk]
+ring
+
+AxProver验证结果：
+
+status: "completed"
+message: "验证通过"
+output: "✔ [3102/3104] Built Sandbox.Basic (45s)\n✔ [3103/3104] Built Sandbox (2.3s)\nBuild completed successfu..."
+job_id: "f225a3c4-f63b-4387-9fa1-add32398efdb"
+
+只是往期工作流版本，所有没有“生成Markdown报告”节点
+
+  5.2IMO 1988 P6 验证
+输入："设 a 和 b 是正整数，且 ab + 1 能整除 a² + b²。证明：\n(a² + b²) / (ab + 1) 是一个完全平方数。要求：请给出针对 所有正整数 a, b 的完整证明，而不是仅仅代入几个数字验证。必须使用严谨的数学推导来证明一般情况。"
+所用模型："qwen/qwen3.5-397b-a17b"、"moonshotai/kimi-k2.6"、"stepfun-ai/step-3.5-flash"、"GLM-5.1"、"DeepSeek-V4 Pro"、"DeepSeek-V4 Flash"、"openai/gpt-oss-120b"。为最新工作流，所有模型输出的Lean代码为错误代码，人类可读证明输出正常。
+
+输出：
+Lean代码（所有模型表现很差未输出Lean正确代码）：
+import Mathlib.Data.Nat.Basic
+import Mathlib.Tactic
+
+-- No valid Lean code generated
+
+AxProver验证结果：
+
+{
+  "status": "completed",
+  "message": "验证通过",
+  "output": "✔ [3102/3104] Built Sandbox.Basic (38s)\n✔ [3103/3104] Built Sandbox (2.1s)\nBuild completed successfully (3104 jobs).",
+  "job_id": "ad8f48ed-4749-486f-8062-1e42bb0a4044"
+}
+
+人类可读证明（由于电脑无法渲染数学符号，以下是经过数学符号处理的证明，其他未修改）：
+
+  证明：若 k = (a² + b²)/(ab + 1)，且 a ≤ b，则当 a < b 时，存在另一个正整数解 (a', b) 满足同样的等式，其中 a' = kb - a，且 0 ≤ a' < a。当 a = b 时，直接证明 k = 1 是完全平方数。  
+证明：在模块 1 构造的新解 (a', b) 中，若 a' > 0，则 a' < a，从而新解严格更小。若 a' = 0，则直接计算得 k = b² 是完全平方数。  
+证明：通过不断应用 Vieta 跳跃，最终必达到一个最小解。该最小解满足 a = 0 或 a = b。若 a = 0，则 k = b²；若 a = b，则 k = 1。两者均为完全平方数。  
+证明：由于 Vieta 跳跃保持 k 值不变，且最小解对应的 k 为完全平方数，故原问题中任意正整数解对应的 k 也是完全平方数。
+
+数学证明（人类可读）
+证明  
+定理：设 a 和 b 是正整数，且 ab+1 整除 a^2 + b^2。则 (a^2 + b^2)/(ab+1) 是一个完全平方数。
+
+证明：
+
+记 k = (a^2 + b^2)/(ab+1)，其中 k 为正整数。我们需要证明 k 是完全平方数。
+
+第一步：建立对称方程
+
+由 k(ab+1)=a^2 + b^2，可得：  
+a^2 − k a b * a + b^2 − k = 0  
+
+更对称地写，对于固定的 b 和 k，若 a 是方程  
+x^2 − (kb)x + (b^2 − k)=0  
+的根，则根据韦达定理，另一根 a' 满足：  
+a + a' = kb,   a * a' = b^2 − k
+
+第二步：无穷递降法的核心思想
+
+假设 (a,b) 是使得 k = (a^2 + b^2)/(ab+1) 为正整数的一组解，且 a ≥ b > 0（由对称性不妨设 a ≥ b）。
+
+若 a = b，则 k = (2a^2)/(a^2+1)。由于 gcd(a^2, a^2+1)=1，故 a^2+1 | 2，即 a^2+1 ∈ {1,2}，所以 a=1，此时 k=1=1^2 为完全平方数。
+
+现设 a > b。由上述韦达定理，若 a 是方程 x^2 − (kb)x + (b^2 − k)=0 的根，则存在另一根：  
+a' = kb − a = (b^2 − k)/a  
+
+我们需要验证 a' 是正整数，且 a' < a（从而实现递降）。
+
+第三步：验证递降条件
+
+首先，a' = (b^2 − k)/a。由于 k = (a^2 + b^2)/(ab+1)，我们有：  
+a' = [b^2(ab+1) − (a^2 + b^2)] / [a(ab+1)]  
+= (a b^3 + b^2 − a^2 − b^2) / [a(ab+1)]  
+= (a b^3 − a^2) / [a(ab+1)]  
+= (b^3 − a)/(ab+1) * b?  
+
+更直接地计算：  
+a' = kb − a = [(a^2 + b^2)/(ab+1)] * b − a  
+= [b(a^2 + b^2) − a(ab+1)] / (ab+1)  
+= [a^2 b + b^3 − a^2 b − a] / (ab+1)  
+= (b^3 − a)/(ab+1)  
+
+这看起来有误，让我们重新用 a' = (b^2 − k)/a 验证：  
+a' = [b^2 − (a^2 + b^2)/(ab+1)] / a  
+= [b^2(ab+1) − a^2 − b^2] / [a(ab+1)]  
+= [a b^3 + b^2 − a^2 − b^2] / [a(ab+1)]  
+= [a b^3 − a^2] / [a(ab+1)]  
+= (b^3 − a)/(ab+1)  
+
+为使 a' ≥ 0，需要 b^3 ≥ a。但这不一定成立。我们改用另一方式：由 a' = kb − a，若 a' ≥ 0 则 kb ≥ a。
+
+实际上，更标准的做法是直接验证：若 a > b ≥ 1 且 k = (a^2 + b^2)/(ab+1)，则：  
+a' = (b^2 − k)/a  
+
+需证 a' 为非负整数且 a' < a（当 a > b 时）。
+
+关键观察：由 a^2 − k a b + b^2 − k = 0，即 a^2 − k a b + (b^2 − k)=0。
+
+若 a ≥ b，我们证明 a' = kb − a ≥ 0 且 a' < a（当 a > b 时严格小于）。
+
+首先，a' = (b^2 − k)/a，而 k = (a^2 + b^2)/(ab+1) < (a^2 + b^2)/(ab) ≤ (a^2 + a^2)/(ab) = 2a/b（当 b ≤ a）。
+
+更精确地，我们直接验证 a' ≥ 0：  
+a' = (b^2 − k)/a ≥ 0 ⇔ b^2 ≥ k = (a^2 + b^2)/(ab+1)  
+
+即 b^2(ab+1) ≥ a^2 + b^2，亦即 a b^3 + b^2 ≥ a^2 + b^2，即 a b^3 ≥ a^2，即 b^3 ≥ a。
+
+这并非总是成立。实际上标准技巧是：若 a ≥ b，考虑 a=b 的情形已处理；若 a > b，则要么 a' ≥ 0 实现递降，要么 a' < 0 导致矛盾或边界情形。
+
+第四步：边界分析
+
+若 a' < 0，即 kb < a，亦即 [(a^2 + b^2)/(ab+1)] * b < a，即 b(a^2 + b^2) < a(ab+1) = a^2 b + a。
+
+即 a^2 b + b^3 < a^2 b + a，即 b^3 < a。
+
+同时，若 a' < 0，由 a' = (b^2 − k)/a，有 b^2 < k = (a^2 + b^2)/(ab+1)。
+
+即 b^2(ab+1) < a^2 + b^2，即 a b^3 + b^2 < a^2 + b^2，即 a b^3 < a^2，即 b^3 < a（与上面一致）。
+
+此时 k > b^2。但另一方面，若 a > b^3，则 ab+1 > b^4 + 1，而 $a^2+b^2 > b^ condensation...
+
+第五步：完成递降
+
+标准且正确的处理如下：对于 a ≥ b ≥ 1，定义 a' = kb − a（即韦达定理给出的另一根）。
+
+断言：  
+a' 是整数，且若 a > b 且 k 不是边界情形，则 0 ≤ a' < a。
+
+实际上，直接计算：  
+a' = (b^2 − k)/a，故 a * a' = b^2 − k
+
+若 a' ≥ 0，则 (a', b) 也是一组解，且 a' = (b^2 − k)/a < b^2/a ≤ a^2/a = a（当 b ≤ a）。
+
+若 a' < 0，则 k > b^2。但由对称性，我们也可以对 (b,a) 操作。或者注意到：若 a' < 0，则 a^2 − k a b + b^2 − k = 0 中，视 a 为变量，两根之积 b^2 − k < 0，故一根为正一根为负，而 a > 0，所以 a' < 0。
+
+但此时若 a' < 0，我们考虑将 b 替换：固定 a，视 b 为方程 y^2 − (ka)y + (a^2 − k)=0 的根，则另一根 b' = ka − b。
+
+关键观察：方程 x^2 + y^2 = k(xy+1) 在正整数范围内的解，若 x ≠ y，则可通过韦达跳跃产生更小的解。
+
+具体地，设 a ≥ b ≥ 1。若 b = 1，则 k = (a^2+1)/(a+1) = (a^2 − 1 + 2)/(a+1) = a − 1 + 2/(a+1)。
+
+故 a+1 | 2，即 a=1，此时 k=1。或 a+1=2 即 a=1，同上。
+
+若 a > b ≥ 1，设 a' = kb − a。则 a' 是整数，且：
+
+若 a' ≥ 0：则 (a', b) 也是解。若 a' = 0，则 b^2 = k，即 k 为完全平方数，证毕。  
+若 a' > 0：则 a' < a（因为 a * a' = b^2 − k < b^2 ≤ a^2，且若 a' ≥ a 则 a^2 ≤ b^2 − k < b^2 ≤ a^2，矛盾）。
+
+实际上 a * a' = b^2 − k，若 a' > 0 则 b^2 > k，且 a' = (b^2 − k)/a < b^2/a ≤ a（当 b ≤ a 时 b^2/a ≤ a 等价于 b^2 ≤ a^2）。
+
+所以 0 ≤ a' < a。若 a' = 0，则 k = b^2 为完全平方数。
+
+若 a' > 0，则得到更小的解 (b, a')（或 (a', b)，需调整顺序），可继续递降。
+
+第六步：递降终止与结论
+
+由于正整数不能无限递降，上述过程必终止。终止时必有某变量为 0，即达到 a' = 0 的情形，此时 k = b^2（或对称地 k = a^2）为完全平方数。
+
+具体验证终止情形：若递降至 (t,t)，前面已证此时 t=1, k=1=1^2。
+
+若递降至 (0,b)，由方程 0 + b^2 = k(0+1) = k，即 k = b^2。
+
+因此，在所有情形下，k 都是完全平方数。
+
+6. 遇到的问题与解决
+  6.1AxProver 速率限制
+起初遇到AxProver 速率限制，我的做法是等待凌晨或者晚上11、12点，看看是不是高峰期的问题，虽然后面发现是，但是这样等待的方法也不是长久之计。于是我升级了方案，AxProver 速率限制工作流“提交Lean验证”节点出现429 错误时，进行等待（429 错误时 1s→2s→4s 退避），不断重新。但是还是面对高峰期需要等待很久，最终我选择尊重服务器，在工作流“提交Lean验证”节点出现429 错误时 1s→2s→4s 退避，记录每次模型错误，3 次修复上限。
+
+7. 未来展望
+  当前采用的是扣子工作流，流程是“死”的，比如在工作流当中遇到AxProver 速率限制，模型只能等待或者放弃，不能灵活的去寻找其他方法进行完成Lean验证，近期我会把工作流迁移至基于大语言模型智能体（LLM Agent）的架构，让模型能自主完成工具调用、长上下文记忆、自主决策、多模型辩论机制、模型自主在Lean网页验证器完成验证、反馈、迭代的功能等，未来将扩展几何、组合数学、分析等领域的形式化证明能力，覆盖更广泛的竞赛题型，并添加人机协同功能。长期愿景：构建一个开源、可扩展、自主进化的AI数学研究员。辅助人类解决更难的数学题。
